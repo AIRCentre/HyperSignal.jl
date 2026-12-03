@@ -3,6 +3,22 @@
 All notable changes to this project are documented here. Format roughly
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Added
+- MapLibre extension: `draw_options(; modes)` accepts `:polygon` (Terra Draw's
+  polygon mode). Finished polygons are in `$draw.features` as closed rings
+  with their stamps, editable in `:select` mode (midpoints, drag and delete
+  vertices). `fill_color` and `fill_opacity` style the fill, as a value or
+  `by_property`; `line_color` and `selected_color` also colour polygon
+  outlines. `features` may seed `Polygon` Features.
+
+### Changed
+- MapLibre extension: a seed feature that is neither a `LineString` nor a
+  `Polygon`, or whose mode is not in `modes`, throws `ArgumentError` naming
+  the mode it needs (was: any seed without `:linestring`). Double-clicking to
+  finish a polygon cancels the stray one-point polygon, as for lines.
+
 ## 0.5.2 — 2026-10-29
 
 ### Added
