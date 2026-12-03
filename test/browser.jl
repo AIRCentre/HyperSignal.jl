@@ -344,6 +344,76 @@ end
     end
 end
 
+@testset "browser: polygon drawing writes closed rings with stamps, undoes, seeds and cancels a stray double-click" begin
+    # Why: polygons are drawn for area queries (an area mean over a region); the
+    # server needs closed rings with their stamps, and nothing half-drawn.
+    seed = Dict("type" => "Feature", "properties" => Dict("set" => 9),
+                "geometry" => Dict("type" => "Polygon", "coordinates" =>
+                    [[[-9.9, 37.2], [-9.6, 37.2], [-9.6, 37.4], [-9.9, 37.2]]]))
+    page_html = _browser_page(Frag(
+        _draw_view(; modes=(:polygon, :select), properties=ds"{set: $active}",
+                   fill_color=MapLibre.by_property("set", 0 => "#e4572e"; default="#17bebb"),
+                   fill_opacity=0.3, features=[seed], change_post="/preview"),
+        button(id="undo", on_click(MapLibre.draw_call(:undo; id_prefix="map_")), "undo"),
+        button(id="redo", on_click(MapLibre.draw_call(:redo; id_prefix="map_")), "redo"));
+        signals=(active=0,))
+    posts = Dict{String, Any}[]
+    routes = _routes("/" => page_html,
+                     "/preview" => req -> (push!(posts, parse_signals(req)); HTTP.Response(204)))
+    _polys(page) = filter(f -> f["geometry"]["type"] == "Polygon", _signals(page)["draw"]["features"])
+
+    CDP.with_page(BROWSER[], routes) do page, base
+        CDP.goto(page, base * "/")
+        _wait_map(page); _wait_draw(page)
+
+        @testset "the seed polygon loads with its stamp, and polygon is the starting mode" begin
+            _wait_signals(page, s -> length(s["draw"]["features"]) == 1; what="seed polygon")
+            d = _signals(page)["draw"]
+            @test d["mode"] == "polygon"
+            @test d["features"][1]["properties"] == Dict("set" => 9)
+            @test d["features"][1]["geometry"]["type"] == "Polygon"
+            @test isempty(d["rejected"])
+        end
+
+        @testset "clicking three corners, then the first again, writes one closed ring" begin
+            for (x, y) in ((300, 200), (500, 200), (500, 400))
+                CDP.click(page, x, y); sleep(0.15)
+            end
+            @test _signals(page)["draw"]["drawing"] == true
+            @test length(_polys(page)) == 1                   # nothing half-drawn is written
+            CDP.click(page, 300, 200); sleep(0.4)
+            d = _signals(page)["draw"]
+            @test d["drawing"] == false
+            ps = _polys(page)
+            @test length(ps) == 2
+            ring = ps[end]["geometry"]["coordinates"][1]
+            @test length(ring) == 4 && ring[1] == ring[end]  # 3 corners, closed
+            @test ps[end]["properties"] == Dict("set" => 0)
+            @test length(posts) == 1
+            @test length(posts[end]["draw"]["features"]) == 2
+        end
+
+        @testset "undo removes the polygon and redo brings it back" begin
+            CDP.js(page, "document.getElementById('undo').click()"); sleep(0.4)
+            @test length(_polys(page)) == 1
+            @test _signals(page)["draw"]["can_redo"] == true
+            CDP.js(page, "document.getElementById('redo').click()"); sleep(0.4)
+            @test length(_polys(page)) == 2
+        end
+
+        @testset "a double-click on the closing point leaves no stray polygon in progress" begin
+            for (x, y) in ((250, 450), (450, 450), (450, 550))
+                CDP.click(page, x, y); sleep(0.15)
+            end
+            CDP.dblclick(page, 250, 450); sleep(0.5)
+            d = _signals(page)["draw"]
+            @test d["drawing"] == false
+            @test length(_polys(page)) == 3
+            @test CDP.js(page, "$(_dh()).state().lines.length") == 3
+        end
+    end
+end
+
 @testset "browser: double_click_zoom and nav_control" begin
     function zoom_after_dblclick(view)
         out = Ref{Any}()

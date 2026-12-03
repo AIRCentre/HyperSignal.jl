@@ -231,7 +231,7 @@ M.feature_collection(rows; geometry_col=:geom, properties_cols=(:name, :mean_sst
 
 ## Drawing — `draw`
 
-`map_view(; draw=M.draw_options(…))` adds line drawing with
+`map_view(; draw=M.draw_options(…))` adds line and polygon drawing with
 [Terra Draw](https://github.com/JamesLMilner/terra-draw). The page loads
 `terra-draw.js` and its MapLibre adapter itself, as it loads MapLibre.
 HyperSignal is tested against `terra-draw@1.38.0` and
@@ -256,28 +256,30 @@ div(ds_show(ds"$draw.drawing"), "Click the last point to finish the line.")
 
 | Keyword | Effect |
 | --- | --- |
-| `modes` | Terra Draw modes, `:select` and `:linestring`. The first one is active at start. |
+| `modes` | Terra Draw modes, from `:select`, `:linestring` and `:polygon`. The first one is active at start. |
 | `signal` | Name of the signal object, `"draw"` by default. A dotted name or one starting with `_` throws `ArgumentError`. Two drawing maps on one page need different names. |
-| `properties` | Datastar expression, re-evaluated as its signals change; its value when a line is finished is stamped on the line. If it throws, the stamp keeps its last value and the error goes to the console. |
-| `line_color` / `line_dash` / `selected_color` | Line styles: a value, or `M.by_property(key, value => style…; default)` to pick by a stamped property. |
-| `features` | GeoJSON `LineString` Features loaded at start. Their `properties` are their stamps. Loading them is not an undo step. Needs `:linestring` in `modes`. |
+| `properties` | Datastar expression, re-evaluated as its signals change; its value when a line or polygon is finished is stamped on it. If it throws, the stamp keeps its last value and the error goes to the console. |
+| `line_color` / `line_dash` / `selected_color` | Line styles: a value, or `M.by_property(key, value => style…; default)` to pick by a stamped property. `line_color` and `selected_color` also colour polygon outlines. |
+| `fill_color` / `fill_opacity` | Polygon fill styles, a value or `M.by_property(…)`. |
+| `features` | GeoJSON `LineString` and `Polygon` Features loaded at start. Their `properties` are their stamps. Loading them is not an undo step. A `LineString` needs `:linestring` in `modes`, a `Polygon` needs `:polygon`; any other geometry throws `ArgumentError`. |
 | `change_post` | URL `@post`ed after each finished edit, with the updated signals. |
 
 Terra Draw state is in signals under `$draw`:
 
 | Signal | Holds |
 | --- | --- |
-| `$draw.features` | Finished lines as GeoJSON Features with their stamps. Written after a line is finished, edited, deleted, undone or redone, never while the pointer moves. |
+| `$draw.features` | Finished lines and polygons as GeoJSON Features with their stamps; a polygon is one closed ring. Written after a line is finished, edited, deleted, undone or redone, never while the pointer moves. |
 | `$draw.mode` | The active mode. Set it to switch modes. |
-| `$draw.drawing` | `true` while a line is in progress. |
-| `$draw.selected` | Ids of the selected lines. |
+| `$draw.drawing` | `true` while a line or polygon is in progress. |
+| `$draw.selected` | Ids of the selected lines and polygons. |
 | `$draw.can_undo` / `$draw.can_redo` | Whether undo and redo have anything to do. |
 | `$draw.rejected` | Features from `features` that Terra Draw refused as invalid. |
 
 `M.draw_call(:undo | :redo | :delete_selected; id_prefix)` returns a
 Datastar expression for a button or [`on_keys`](@ref), not a `Raw` snippet
-like the server-returned helpers below. Double-clicking after a line
-cancels the one-point line the second click starts.
+like the server-returned helpers below. A polygon is finished by clicking
+its first point again. Double-clicking to finish a line or a polygon
+cancels the one-point shape the second click starts.
 
 ## Server-returned JS helpers
 

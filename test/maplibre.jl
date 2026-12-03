@@ -977,7 +977,7 @@ const MapLibre = Base.get_extension(HyperSignal, :HyperSignalMapLibreExt)
         @testset "draw_options rejects an unknown keyword or mode, a bad signal name and seeds it cannot load" begin
             # Why: a misspelt option would otherwise be dropped without a trace.
             @test_throws MethodError MapLibre.draw_options(; line_colour="#fff")
-            @test_throws ArgumentError MapLibre.draw_options(; modes=(:select, :polygon))
+            @test_throws ArgumentError MapLibre.draw_options(; modes=(:select, :circle))
             @test_throws ArgumentError MapLibre.draw_options(; modes=())
             @test_throws ArgumentError MapLibre.draw_options(; signal="my-draw")
             # Why: data-signals would declare "a.b" as one key, unreachable as $a.b.
@@ -990,6 +990,14 @@ const MapLibre = Base.get_extension(HyperSignal, :HyperSignalMapLibreExt)
             seed = Dict("type" => "Feature", "properties" => Dict(),
                         "geometry" => Dict("type" => "LineString", "coordinates" => [[0, 0], [1, 1]]))
             @test_throws ArgumentError MapLibre.draw_options(; modes=(:select,), features=[seed])
+            # Why: likewise a Polygon seed needs :polygon, and Terra Draw files no other type.
+            pseed = Dict("type" => "Feature", "properties" => Dict(),
+                         "geometry" => Dict("type" => "Polygon",
+                                            "coordinates" => [[[0, 0], [1, 0], [1, 1], [0, 0]]]))
+            @test_throws ArgumentError MapLibre.draw_options(; modes=(:select, :linestring), features=[pseed])
+            pt = Dict("type" => "Feature", "geometry" => Dict("type" => "Point", "coordinates" => [0, 0]))
+            @test_throws ArgumentError MapLibre.draw_options(; modes=(:linestring, :polygon), features=[pt])
+            @test MapLibre.draw_options(; modes=(:select, :polygon), features=[pseed]) isa MapLibre.DrawOptions
             # Why: "$draw" would emit "$$draw" references that Datastar can't resolve.
             @test_throws ArgumentError MapLibre.draw_options(; signal="\$draw")
             # Why: a missing geometry throws in the load handler and aborts the drawing.
@@ -1003,6 +1011,32 @@ const MapLibre = Base.get_extension(HyperSignal, :HyperSignalMapLibreExt)
             js = _body(_view(draw=MapLibre.draw_options(; features=[nt])))
             @test JSON.parse(match(r"const _dseed=_dprev&&_dprev\.lines\|\|(\[.*?\]);", js)[1]) ==
                   [JSON.parse(JSON.json(nt))]
+        end
+
+        @testset "polygon mode: Terra Draw polygon mode, styles, select flags, seeds" begin
+            # Why: polygons are drawn for area queries; the mode, its styles and
+            # select editing must reach Terra Draw, and seeds must be filed by type.
+            js = _body(_view(draw=MapLibre.draw_options(; modes=(:select, :linestring, :polygon),
+                line_color="#e4572e", fill_color="#17bebb", fill_opacity=0.25, selected_color="#fff")))
+            @test occursin("new TD.TerraDrawPolygonMode({pointerDistance:_dhit,styles:{outlineWidth:3," *
+                           "outlineColor:\"#e4572e\",fillColor:\"#17bebb\",fillOpacity:0.25}})", js)
+            @test occursin("flags:{linestring:{feature:{draggable:false,coordinates:{midpoints:true," *
+                           "draggable:true,deletable:true}}},polygon:{feature:{draggable:false," *
+                           "coordinates:{midpoints:true,draggable:true,deletable:true}}}}", js)
+            @test occursin(",selectedPolygonOutlineWidth:4,selectedPolygonOutlineColor:\"#fff\"", js)
+            @test occursin("properties:{mode:f.geometry.type==='Polygon'?'polygon':'linestring'}", js)
+            # Finished polygons are read as features; the dblclick guard covers them.
+            @test occursin("(g.type==='Polygon'&&g.coordinates.length>=1&&g.coordinates[0].length>=4)", js)
+            @test occursin("st.geometry.type==='Polygon'?st.geometry.coordinates[0]:st.geometry.coordinates", js)
+            # by_property works for polygon styles as for lines.
+            js2 = _body(_view(draw=MapLibre.draw_options(; modes=(:polygon,),
+                fill_color=MapLibre.by_property("set", 0 => "#111"; default="#999"))))
+            @test occursin("fillColor:_dby(\"set\",{\"0\":\"#111\"},\"#999\")", js2)
+            # A drawing without :polygon emits no polygon mode and no polygon flags.
+            js3 = _body(_view(draw=MapLibre.draw_options()))
+            @test !occursin("TerraDrawPolygonMode", js3)
+            @test !occursin("polygon:{feature", js3)
+            @test !occursin("selectedPolygon", js3)
         end
 
         @testset "draw declares the \$draw signals and wires events, effect and init" begin

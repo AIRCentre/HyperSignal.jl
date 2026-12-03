@@ -275,7 +275,9 @@ _style_js(v) = JSON.json(v)
 _style_js(b::ByProperty) =
     "_dby($(JSON.json(b.key)),$(JSON.json(b.table)),$(JSON.json(b.default)))"
 
-const _DRAW_MODES = (:select, :linestring)
+const _DRAW_MODES = (:select, :linestring, :polygon)
+
+const _SEED_MODES = Dict("LineString" => :linestring, "Polygon" => :polygon)
 
 struct DrawOptions
     modes::Vector{Symbol}
@@ -284,6 +286,8 @@ struct DrawOptions
     line_color::Any
     line_dash::Any
     selected_color::Any
+    fill_color::Any
+    fill_opacity::Any
     features::Vector{Any}
     change_post::Union{Nothing, String}
 end
@@ -291,17 +295,22 @@ end
 """
     draw_options(; modes=(:select, :linestring), signal="draw", properties=nothing,
                  line_color=nothing, line_dash=nothing, selected_color=nothing,
+                 fill_color=nothing, fill_opacity=nothing,
                  features=[], change_post=nothing)
 
-Line drawing for `map_view(; draw=…)`, with Terra Draw state in Datastar
-signals under `\$<signal>`. `modes` lists the Terra Draw modes the page may
-switch to, from `:select` and `:linestring`; the first is the starting mode. `properties` is a Datastar expression whose value is stamped
-on each line when it is finished. `features` are GeoJSON line Features
-loaded at start. `change_post` is posted to after each finished edit.
+Line and polygon drawing for `map_view(; draw=…)`, with Terra Draw state in
+Datastar signals under `\$<signal>`. `modes` lists the Terra Draw modes the
+page may switch to, from `:select`, `:linestring` and `:polygon`; the first
+is the starting mode. `properties` is a Datastar expression whose value is
+stamped on each line or polygon when it is finished. `line_color` also
+colours polygon outlines; `fill_color` and `fill_opacity` style polygon
+fills. `features` are GeoJSON `LineString` and `Polygon` Features loaded at
+start. `change_post` is posted to after each finished edit.
 """
 function draw_options(; modes=(:select, :linestring), signal::AbstractString="draw",
                       properties::Union{Nothing, AbstractString}=nothing,
                       line_color=nothing, line_dash=nothing, selected_color=nothing,
+                      fill_color=nothing, fill_opacity=nothing,
                       features=Any[],
                       change_post::Union{Nothing, AbstractString}=nothing)
     isempty(modes) && throw(ArgumentError("draw_options needs at least one mode"))
@@ -313,20 +322,28 @@ function draw_options(; modes=(:select, :linestring), signal::AbstractString="dr
     # Datastar leaves `_`-prefixed signals out of @post bodies.
     occursin(r"^[A-Za-z][A-Za-z0-9_]*\z", signal) || throw(ArgumentError(
         "draw_options: `signal` must be a plain name not starting with `_`, got $(repr(signal))"))
-    # Terra Draw files a seed under the linestring mode; without it the seed is refused.
-    isempty(features) || :linestring in modes || throw(ArgumentError(
-        "draw_options: `features` needs :linestring in `modes`"))
     # A missing geometry would throw in the load handler and abort the drawing.
     # Symbol keys and NamedTuples serialise the same; check the JSON shape.
     features = [JSON.parse(JSON.json(f)) for f in features]
-    all(f -> f isa AbstractDict && haskey(f, "geometry"), features) || throw(ArgumentError(
+    all(f -> f isa AbstractDict && get(f, "geometry", nothing) isa AbstractDict, features) || throw(ArgumentError(
         "draw_options: each of `features` must be a GeoJSON Feature with a `geometry`"))
+    # Terra Draw files a seed under the mode of its geometry; a seed whose mode
+    # the drawing lacks, or another geometry type, is refused.
+    for f in features
+        t = get(f["geometry"], "type", nothing)
+        m = get(_SEED_MODES, t, nothing)
+        m === nothing && throw(ArgumentError(
+            "draw_options: a feature's geometry must be a LineString or a Polygon, got $(repr(t))"))
+        m in modes || throw(ArgumentError(
+            "draw_options: a $t in `features` needs $(repr(m)) in `modes`"))
+    end
     # A seed's properties become its stamp, which by_property reads keys off.
     all(f -> get(f, "properties", nothing) isa Union{Nothing, AbstractDict}, features) || throw(ArgumentError(
         "draw_options: a feature's `properties` must be an object or null"))
     DrawOptions(collect(Symbol, modes), String(signal),
                 properties === nothing ? nothing : String(properties),
-                line_color, line_dash, selected_color, collect(Any, features),
+                line_color, line_dash, selected_color, fill_color, fill_opacity,
+                collect(Any, features),
                 change_post === nothing ? nothing : String(change_post))
 end
 
@@ -656,10 +673,13 @@ function _draw_js(io, id_prefix, d::DrawOptions, dispatch)
     print(io, "const _dby=function(k,t,dv){return function(f){const v=(_dst[f.id]||_dprops)[k];")
     print(io, "return Object.prototype.hasOwnProperty.call(t,String(v))?t[String(v)]:dv;};};")
     print(io, "const _dsel=function(){return _td.getSnapshot().filter(function(f){return f.properties.selected;}).map(function(f){return f.id;});};")
+    # Finished lines (2+ points) and polygons (a closed ring of 4+ positions);
+    # Terra Draw's own points (midpoints, closing points) are not features.
     print(io, "const _dlines=function(){return _td.getSnapshot().filter(function(f){")
-    print(io, "return f.geometry.type==='LineString'&&!f.properties.currentlyDrawing&&f.geometry.coordinates.length>=2;")
+    print(io, "if(f.properties.currentlyDrawing)return false;const g=f.geometry;")
+    print(io, "return (g.type==='LineString'&&g.coordinates.length>=2)||(g.type==='Polygon'&&g.coordinates.length>=1&&g.coordinates[0].length>=4);")
     print(io, "}).map(function(f){if(!_dst[f.id])_dst[f.id]=_dclone(_dprops);")
-    print(io, "return {type:'Feature',id:f.id,geometry:{type:'LineString',coordinates:f.geometry.coordinates},properties:_dclone(_dst[f.id])};});};")
+    print(io, "return {type:'Feature',id:f.id,geometry:{type:f.geometry.type,coordinates:_dclone(f.geometry.coordinates)},properties:_dclone(_dst[f.id])};});};")
     print(io, "const _dstate=function(force){if(!_td)return;")
     print(io, "const s={", join(("$k:$js" for (k, js, _) in _draw_state(d)), ","), "};")
     print(io, "const k=JSON.stringify(s);if(!force&&k===_dls)return;_dls=k;")
@@ -699,9 +719,14 @@ function _draw_js(io, id_prefix, d::DrawOptions, dispatch)
     print(io, "const _dmodes=[];")
     if :select in d.modes
         print(io, "_dmodes.push(new TD.TerraDrawSelectMode({pointerDistance:_dhit,")
-        print(io, "flags:{linestring:{feature:{draggable:false,coordinates:{midpoints:true,draggable:true,deletable:true}}}},")
+        fl = "{feature:{draggable:false,coordinates:{midpoints:true,draggable:true,deletable:true}}}"
+        print(io, "flags:{linestring:$fl", :polygon in d.modes ? ",polygon:$fl" : "", "},")
         print(io, "styles:{selectedLineStringWidth:4")
         d.selected_color === nothing || print(io, ",selectedLineStringColor:", _style_js(d.selected_color))
+        if :polygon in d.modes
+            print(io, ",selectedPolygonOutlineWidth:4")
+            d.selected_color === nothing || print(io, ",selectedPolygonOutlineColor:", _style_js(d.selected_color))
+        end
         print(io, "}}));")
     end
     if :linestring in d.modes
@@ -711,12 +736,21 @@ function _draw_js(io, id_prefix, d::DrawOptions, dispatch)
         d.line_dash === nothing || print(io, ",lineStringDash:", _style_js(d.line_dash))
         print(io, "}}));")
     end
+    if :polygon in d.modes
+        print(io, "_dmodes.push(new TD.TerraDrawPolygonMode({pointerDistance:_dhit,")
+        print(io, "styles:{outlineWidth:3")
+        d.line_color === nothing || print(io, ",outlineColor:", _style_js(d.line_color))
+        d.fill_color === nothing || print(io, ",fillColor:", _style_js(d.fill_color))
+        d.fill_opacity === nothing || print(io, ",fillOpacity:", _style_js(d.fill_opacity))
+        print(io, "}}));")
+    end
     print(io, "_td=new TD.TerraDraw({adapter:new window.terraDrawMaplibreGlAdapter.TerraDrawMapLibreGLAdapter({map:_m}),")
     print(io, "modes:_dmodes,undoRedo:{modeLevel:new TD.TerraDrawModeUndoRedo(),sessionLevel:new TD.TerraDrawSessionUndoRedo()}});")
     print(io, "_td.start();")
     # Terra Draw refuses invalid features; they are reported, not dropped.
     print(io, "if(_dseed.length){")
-    print(io, "_td.addFeatures(_dseed.map(function(f){return {type:'Feature',geometry:_dclone(f.geometry),properties:{mode:'linestring'}};}))")
+    print(io, "_td.addFeatures(_dseed.map(function(f){return {type:'Feature',geometry:_dclone(f.geometry),",
+          "properties:{mode:f.geometry.type==='Polygon'?'polygon':'linestring'}};}))")
     print(io, ".forEach(function(r,i){if(r.valid)_dst[r.id]=_dclone(_dseed[i].properties||{});else _drej.push(_dseed[i]);});")
     print(io, "_td.clearUndoRedoHistory();}")
     # $draw.mode may already name a mode this map lacks; a throw here would
@@ -732,15 +766,16 @@ function _draw_js(io, id_prefix, d::DrawOptions, dispatch)
     print(io, "window.addEventListener('pointerup',_dup,true);window.addEventListener('pointercancel',_dup,true);")
     print(io, "_m.on('remove',function(){window.removeEventListener('pointerup',_dup,true);")
     print(io, "window.removeEventListener('pointercancel',_dup,true);});")
-    if :linestring in d.modes
-        # Terra Draw has no double-click: after a line, the first click finishes it
-        # and the second starts a stray one-point line. Leaving the mode cancels
-        # it; Terra Draw always has a `static` mode to step through.
+    if :linestring in d.modes || :polygon in d.modes
+        # Terra Draw has no double-click: after a line or polygon, the first click
+        # finishes it and the second starts a stray one-point shape. Leaving the
+        # mode cancels it; Terra Draw always has a `static` mode to step through.
         print(io, "_m.getCanvasContainer().addEventListener('dblclick',function(){_dtry(function(){")
         print(io, "const st=_td.getSnapshot().filter(function(f){return f.properties.currentlyDrawing;})[0];if(!st)return;")
-        print(io, "const pl=st.geometry.coordinates.slice(0,-1);const p0=_m.project(pl[0]);")
+        print(io, "const cs=st.geometry.type==='Polygon'?st.geometry.coordinates[0]:st.geometry.coordinates;")
+        print(io, "const pl=cs.slice(0,-1);const p0=_m.project(pl[0]);")
         print(io, "if(pl.every(function(p){const q=_m.project(p);return Math.hypot(q.x-p0.x,q.y-p0.y)<=_dhit;})){")
-        print(io, "_td.setMode('static');_td.setMode('linestring');_dstate(false);}")
+        print(io, "const md=_td.getMode();_td.setMode('static');_td.setMode(md);_dstate(false);}")
         print(io, "});});")
     end
     print(io, "$h.sync();")
