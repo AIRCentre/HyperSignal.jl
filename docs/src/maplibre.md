@@ -68,6 +68,8 @@ M.map_view(;
 | `loading_delay` | Milliseconds of loading before `loading_signal` turns `true`, so short loads never flash a spinner. Defaults to `200`; `0` sets it on the next tick. |
 | `click_post` | URL `@post`ed on click; the payload signal `$payload` holds `{lat, lon, properties}` from the top feature under the cursor (restricted to `click_layers`). |
 | `bbox_post` | URL `@post`ed after a shift-drag rectangle; `$payload` holds `{w, s, e, n}`. |
+| `bounds_post` | URL `@post`ed with the view once the map has loaded and again after it stops moving; `$payload` holds `{w, s, e, n, zoom, center}` (`center` is `[lon, lat]`). For a server that loads data for the visible area (level of detail by zoom, a bbox query). |
+| `bounds_debounce` | Milliseconds of stillness after a move before `bounds_post` is sent, so a wheel zoom sends one request, not one per step. Defaults to `250`; `0` posts after every move. |
 | `click_layers` | Layer ids `queryRenderedFeatures` restricts to for the click payload. |
 
 Each `*_signal` / `*_post` keyword you leave at `nothing` emits no

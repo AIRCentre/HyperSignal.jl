@@ -680,6 +680,46 @@ end
     end
 end
 
+@testset "browser: bounds_post posts the first view, then one settled view per burst of moves" begin
+    # Why: a server that loads data for the visible area must get the first view
+    # without a move, the real bounds and zoom, and one request for a burst of moves.
+    view = MapLibre.map_view(; style="/style.json", center=(-9.0, 38.0), zoom=8,
+                             bounds_post="/view", bounds_debounce=300)
+    posts = Dict{String, Any}[]
+    routes = _routes("/" => _browser_page(view),
+                     "/view" => req -> (push!(posts, parse_signals(req)); HTTP.Response(204)))
+    CDP.with_page(BROWSER[], routes) do page, base
+        CDP.goto(page, base * "/"); _wait_map(page)
+        CDP.wait_for(() -> length(posts) >= 1; what="the first view")
+        sleep(0.5)
+        @test length(posts) == 1
+        p = posts[1]["payload"]
+        b = CDP.js(page, "(function(){const b=$(_h()).getBounds();return [b.getWest(),b.getSouth(),b.getEast(),b.getNorth()]})()")
+        @test [p["w"], p["s"], p["e"], p["n"]] ≈ b
+        @test p["zoom"] ≈ 8
+        @test p["center"] ≈ [-9.0, 38.0]
+        @test p["w"] < -9.0 < p["e"] && p["s"] < 38.0 < p["n"]
+
+        # Three moves 50 ms apart: one post, with the last view.
+        for z in (8.5, 9.0, 9.5)
+            CDP.js(page, "$(_h()).jumpTo({center:[-9.1,38.1],zoom:$z}), 0"); sleep(0.05)
+        end
+        sleep(0.2)
+        @test length(posts) == 1                       # still within the debounce
+        CDP.wait_for(() -> length(posts) >= 2; what="the settled view")
+        sleep(0.6)
+        @test length(posts) == 2
+        @test posts[2]["payload"]["zoom"] ≈ 9.5
+        @test posts[2]["payload"]["center"] ≈ [-9.1, 38.1]
+
+        # A removed map posts nothing more, even with a move pending.
+        CDP.js(page, "$(_h()).jumpTo({zoom:10}), 0")
+        CDP.js(page, "document.getElementById('map_root').remove(), 0")
+        sleep(0.8)
+        @test length(posts) == 2
+    end
+end
+
 @testset "browser: a removed map detaches its drag-box listeners" begin
     # Why: they sit on document and would keep the dead map alive.
     view = MapLibre.map_view(; style="/style.json", center=(-9.0, 38.0), zoom=8, bbox_post="/bbox")
