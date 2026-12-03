@@ -588,6 +588,36 @@ const MapLibre = Base.get_extension(HyperSignal, :HyperSignalMapLibreExt)
             @test occursin("/api/bbox", out)
         end
 
+        @testset "map_view bounds_post posts the view on load and after a debounced moveend" begin
+            # Why: a server that loads data for the visible area needs the first view
+            # and every settled view, but not one request per wheel step.
+            out = HyperSignal.render(MapLibre.map_view(;
+                id_prefix="m_", center=(0.0, 0.0), zoom=2, style="/s.json",
+                bounds_post="/api/view", bounds_debounce=300))
+            js = match(r"<script[^>]*>(.*?)</script>"s, out).captures[1]
+            @test occursin("{w:b.getWest(),s:b.getSouth(),e:b.getEast(),n:b.getNorth(),zoom:_m.getZoom(),center:[c.lng,c.lat]}", js)
+            @test occursin("_m.on('load',_bpv);", js)
+            @test occursin("_bpt=setTimeout(function(){_bpt=null;_bpv();},300);", js)
+            @test occursin("_m.on('remove',_bpclr);", js)
+            @test occursin("data-on:hs-m_bounds_post__window=\"\$payload = evt.detail; @post(&#39;/api/view&#39;)\"", out)
+            # The default debounce is 250 ms; 0 is allowed, negative is refused.
+            d = HyperSignal.render(MapLibre.map_view(; id_prefix="m_", center=(0.0, 0.0), zoom=2,
+                                                     style="/s.json", bounds_post="/v"))
+            @test occursin("_bpv();},250);", d)
+            @test HyperSignal.render(MapLibre.map_view(; id_prefix="m_", center=(0.0, 0.0), zoom=2,
+                                                       style="/s.json", bounds_post="/v", bounds_debounce=0)) isa String
+            @test_throws ArgumentError MapLibre.map_view(; id_prefix="m_", center=(0.0, 0.0), zoom=2,
+                                                         style="/s.json", bounds_post="/v", bounds_debounce=-1)
+            # The URL is escaped like click_post's.
+            bq = HyperSignal.render(MapLibre.map_view(; id_prefix="m_", center=(0.0, 0.0), zoom=2,
+                                                      style="/s.json", bounds_post="/view'x"))
+            @test occursin("@post(&#39;/view\\&#39;x&#39;)", bq)
+            # Without bounds_post nothing of it is emitted.
+            bare = HyperSignal.render(MapLibre.map_view(; id_prefix="m_", center=(0.0, 0.0), zoom=2, style="/s.json"))
+            @test !occursin("_bpv", bare)
+            @test !occursin("bounds_post", bare)
+        end
+
         @testset "map_view defaults: no click/bbox handlers emitted" begin
             # Why: opting out must NOT inject dead handler stubs posting to undefined
             # URLs.

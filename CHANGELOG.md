@@ -3,6 +3,14 @@
 All notable changes to this project are documented here. Format roughly
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Added
+- MapLibre extension: `map_view(; bounds_post)` posts the view
+  (`$payload = {w, s, e, n, zoom, center}`) once the map has loaded and again
+  after it stops moving, debounced by `bounds_debounce` milliseconds
+  (default 250), for servers that load data for the visible area.
+
 ## 0.5.2 — 2026-10-29
 
 ### Added

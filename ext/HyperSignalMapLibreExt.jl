@@ -399,7 +399,8 @@ function _init_js(; id_prefix, center, zoom, bounds, fit_padding, style,
                   sources, layers,
                   center_signal, zoom_signal, bounds_signal, cursor_signal,
                   loading_signal, loading_delay,
-                  click_post, bbox_post, click_layers)
+                  click_post, bbox_post, click_layers,
+                  bounds_post=nothing, bounds_debounce=250)
     handle = _handle(id_prefix)
     container = "$(id_prefix)root"
     map_opts = merge(Dict{String, Any}("container" => container, "style" => style),
@@ -497,6 +498,22 @@ function _init_js(; id_prefix, center, zoom, bounds, fit_padding, style,
             _dispatch(io, "bounds", "{w:b.getWest(),s:b.getSouth(),e:b.getEast(),n:b.getNorth()}")
         end
         print(io, "});")
+    end
+
+    # The view the page shows, posted once it has loaded and again after it stops
+    # moving. A wheel zoom ends several moves in a row; the debounce sends the
+    # last view only. MapLibre fires no moveend for the first frame, so `load`
+    # posts it.
+    if bounds_post !== nothing
+        print(io, "let _bpt=null;")
+        print(io, "const _bpv=function(){const b=_m.getBounds(),c=_m.getCenter();")
+        _dispatch(io, "bounds_post",
+                  "{w:b.getWest(),s:b.getSouth(),e:b.getEast(),n:b.getNorth(),zoom:_m.getZoom(),center:[c.lng,c.lat]}")
+        print(io, "};")
+        print(io, "const _bpclr=function(){if(_bpt!==null){clearTimeout(_bpt);_bpt=null;}};")
+        print(io, "_m.on('load',_bpv);")
+        print(io, "_m.on('moveend',function(){_bpclr();_bpt=setTimeout(function(){_bpt=null;_bpv();},$(bounds_debounce));});")
+        print(io, "_m.on('remove',_bpclr);")
     end
 
     if cursor_signal !== nothing
@@ -782,13 +799,18 @@ function map_view(; id_prefix::AbstractString="map_",
                   loading_delay::Integer=200,
                   click_post=nothing,
                   bbox_post=nothing,
+                  bounds_post=nothing,
+                  bounds_debounce::Integer=250,
                   click_layers::Vector{String}=String[])
+    bounds_debounce >= 0 || throw(ArgumentError(
+        "map_view: `bounds_debounce` must be >= 0 milliseconds, got $bounds_debounce"))
     init_js = _init_js(; id_prefix, center, zoom, bounds, fit_padding, style,
                        rotate, double_click_zoom, nav_control, draw,
                        sources, layers,
                        center_signal, zoom_signal, bounds_signal, cursor_signal,
                        loading_signal, loading_delay,
-                       click_post, bbox_post, click_layers)
+                       click_post, bbox_post, click_layers,
+                       bounds_post, bounds_debounce)
 
     attrs = Pair[:id => "$(id_prefix)root"]
     _on(name, expr) = push!(attrs,
@@ -802,6 +824,7 @@ function map_view(; id_prefix::AbstractString="map_",
     # /(^|\.)_/ signals from @post bodies, so the handler would never see it
     click_post === nothing    || _on("click",  ds"$payload = evt.detail; $(HyperSignal.ds_post(click_post))")
     bbox_post  === nothing    || _on("bbox",   ds"$payload = evt.detail; $(HyperSignal.ds_post(bbox_post))")
+    bounds_post === nothing   || _on("bounds_post", ds"$payload = evt.detail; $(HyperSignal.ds_post(bounds_post))")
     draw === nothing || _draw_attrs!(attrs, _on, id_prefix, draw)
 
     # `</` and `<!--` occur only inside JS string literals here.
